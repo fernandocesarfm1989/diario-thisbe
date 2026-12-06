@@ -52,6 +52,8 @@ h2{font-size:26px} h3{font-size:19px}
 .wchip{flex:1;min-width:0;border-radius:8px;padding:6px 4px 5px;background:var(--sunk);border:1px solid var(--line);font-size:11px;line-height:1.2;color:var(--muted);position:relative}
 .wchip b{display:block;font-family:var(--display);font-size:12.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wchip.now{background:var(--surface);border-color:var(--ink)}
+.wchip{cursor:pointer;font-family:inherit;text-align:left} .wchip.sel{outline:2px solid var(--accent);outline-offset:1px} .wchip .man{position:absolute;bottom:3px;right:5px;font-size:9px;color:var(--accent)}
+.seg.wtgrid{display:grid;grid-template-columns:1fr 1fr;gap:3px} .seg.wtgrid button{display:flex;align-items:center;justify-content:center;gap:6px}
 .wchip .drop{position:absolute;top:4px;right:4px;width:7px;height:9px;border-radius:50% 50% 50% 50%/60% 60% 40% 40%;background:var(--period)}
 .wchip .drop.pred{background:transparent;border:1.5px dashed var(--period)}
 .plate{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px;background:var(--p-ord)}
@@ -210,7 +212,7 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 <script>
 (()=>{
 /* ---------- constants ---------- */
-const APP_VERSION='2026-11-18b';
+const APP_VERSION='2026-12-06a';
 const TYPES={ordinaria:'Ordinária',choque:'Choque',estabilizadora:'Estabilizadora',deload:'Deload'};
 const SHORT={ordinaria:'Ord.',choque:'Choq.',estabilizadora:'Estab.',deload:'Deload'};
 const CYCLE=['ordinaria','choque','estabilizadora','deload'];
@@ -356,7 +358,7 @@ function entriesFor(exId,gym){ // finished entries, newest first; gym=null means
   for(const s of sessionsCached()){ if(s.finished===false) continue;
     for(const e of s.exs||[]){ if(e.ex!==exId) continue; const g=e.gym||s.gym; if(gym&&g!==gym) continue;
       const sets=(e.sets||[]).filter(x=>x.kg!=null||x.r!=null); if(!sets.length) continue;
-      out.push({date:s.date,wt:(S.cfg.weekOverrides||{})[monday(s.date)]||s.wt||weekType(s.date),gym:g,sets,note:e.note||'',sid:s.id,rehab:!!s.rehab}); } }
+      out.push({date:s.date,wt:(s.wtManual&&s.wt)||(S.cfg.weekOverrides||{})[monday(s.date)]||s.wt||weekType(s.date),gym:g,sets,note:e.note||'',sid:s.id,rehab:!!s.rehab}); } }
   return out;
 }
 function workSets(sets){ const loads=sets.filter(x=>x.kg!=null&&x.r!=null); if(!loads.length) return sets.filter(x=>x.r!=null);
@@ -461,8 +463,23 @@ function renderChrome(){
   const m=monday(t), st=new Set(periodStarts().map(effMon)); const np=nextPredicted(); let h='';
   for(let i=-1;i<4;i++){const wm=addDays(m,7*i);const info=weekInfo(wm);const ty=info.type;
     const drop=st.has(wm)?'<span class="drop"></span>':(i>=0&&info.start&&info.pred&&effMon(info.start)===wm?'<span class="drop pred"></span>':'');
-    h+=`<div class="wchip t-${ty} ${i===0?'now':''}">${drop}<b><span class="plate"></span>${SHORT[ty]}</b>${i===0?'esta semana':fmtD(wm)}</div>`}
+    h+=`<button class="wchip t-${ty} ${i===0?'now':''} ${S.wkSel===wm?'sel':''}" data-wkchip="${wm}" aria-label="Escolher o tipo da semana de ${fmtD(wm)}">${drop}<b><span class="plate"></span>${SHORT[ty]}</b>${i===0?'esta semana':fmtD(wm)}${info.ov?'<span class="man">✎</span>':''}</button>`}
   $('#strip').innerHTML=h;
+  $('#strip').querySelectorAll('[data-wkchip]').forEach(b=>b.onclick=()=>{const w=b.dataset.wkchip;S.wkSel=(w===m?null:w);if(S.draft&&!S.draft.editOf){S.wkSel=null;toast('Treino em andamento: mude o tipo em "Tipo deste treino"');return}if(location.hash!=='#hoje'&&location.hash!==''){location.hash='#hoje'}else route();window.scrollTo(0,0)});
+}
+/* ---------- escolha manual do tipo da semana ---------- */
+async function setWeekType(mon,type){ const ov={...(S.cfg.weekOverrides||{})}; if(type) ov[mon]=type; else delete ov[mon]; await saveCfg({weekOverrides:ov}); toast(type?'Semana de '+fmtD(mon)+': '+TYPES[type]:'Semana de '+fmtD(mon)+' voltou ao automático ('+TYPES[weekInfo(mon,true).type]+')') }
+function weekChooser(mon,isCur){
+  const info=weekInfo(mon), auto=weekInfo(mon,true), wt=info.type;
+  const autoTxt=auto.nodata?'Ordinária':TYPES[auto.type];
+  return `<div><div class="row between"><div class="label">${isCur?'Tipo da semana':'Semana de '+fmtD(mon)}</div>${isCur?'':'<button class="btn sm ghost" id="wkback">Voltar para esta semana</button>'}</div>
+  <div class="seg wtgrid" style="margin-top:6px">${CYCLE.map(k=>`<button data-setwt="${k}" class="${info.ov&&wt===k?'on':''}"><span class="plate t-${k}"></span>${TYPES[k]}</button>`).join('')}</div>
+  <div class="seg" style="margin-top:3px"><button data-setwt="" class="${info.ov?'':'on'}">Automático pelo ciclo (${autoTxt})</button></div>
+  <div class="small muted" style="margin-top:6px">${info.ov?'<b>Escolhida por você.</b> O ciclo diria '+autoTxt.toLowerCase()+'. ':''}${esc(TYPE_RULE[wt])}${info.ov?' As outras semanas continuam seguindo o ciclo.':''}</div></div>`;
+}
+function bindWeekChooser(v,mon){
+  v.querySelectorAll('[data-setwt]').forEach(b=>b.onclick=()=>setWeekType(mon,b.dataset.setwt));
+  const bk=$('#wkback'); if(bk) bk.onclick=()=>{S.wkSel=null;route()};
 }
 function route(){ const h=(location.hash||'#hoje').slice(1); S.tab=TABN[h]?h:'hoje'; renderChrome(); const v=$('#view');
   if(!S.loaded&&S.db){v.innerHTML='<div class="empty">Carregando…</div>';return}
@@ -482,12 +499,13 @@ function cycleBanner(t){
 }
 function viewHoje(v){
   if(S.draft) return viewEditor(v);
-  const t=todayISO(), info=weekInfo(t), wt=info.type;
+  const t=todayISO(), info=weekInfo(t), wt=info.type; if(S.wkSel&&S.wkSel===monday(t)) S.wkSel=null; const selMon=S.wkSel||monday(t);
   let gym=ls.get('gym','c4'); if(!gyms().some(g=>g.id===gym)) gym=(gyms()[0]||{id:'c4'}).id;
   let day=S.pendDay||pickDay(); if(!program()[day]) day=Object.keys(program())[0]; const pr=program()[day]||{items:[]};
   const bb=S.loaded&&backupDue()?`<div class="banner"><div><div class="label">Backup da semana</div><div class="small">${S.cfg.lastBackup?'Último: '+fmtD(S.cfg.lastBackup):'Nenhum backup ainda'}. Salve no iCloud Drive.</div></div><button class="btn sm primary" id="bkp">Fazer backup</button></div>`:'';
   let h=`<div class="stack">${cycleBanner(t)}${bb}
-  <div class="card stack"><div><div class="label">Semana · ${esc(weekLabel(info))}</div><div class="row" style="margin-top:4px"><span class="pill t-${wt}"><span class="plate t-${wt}"></span>${TYPES[wt]}</span><span class="small muted">${pr.rehab?'Reabilitação não ondula: faça como prescrito.':esc(TYPE_RULE[wt])}</span></div></div>
+  <div class="card stack"><div><div class="label">Semana · ${esc(weekLabel(info))}</div><div class="row" style="margin-top:4px"><span class="pill t-${wt}"><span class="plate t-${wt}"></span>${TYPES[wt]}</span>${pr.rehab?'<span class="small muted">Reabilitação não ondula: faça como prescrito.</span>':''}</div></div>
+  ${weekChooser(selMon,!S.wkSel)}
   <div><div class="label">Academia de hoje</div><div class="seg" id="gymseg" style="margin-top:6px">${gyms().map(g=>`<button data-gym="${g.id}" class="${g.id===gym?'on':''}">${esc(g.name)}</button>`).join('')}</div><div class="tiny muted" style="margin-top:4px">As cargas e metas vêm só da ${esc(gymName(gym))}.</div></div>
   <div><div class="row between"><div class="label">Treino de hoje</div><a class="tiny" href="#ajustes" id="editprog">Editar treinos</a></div><div class="seg" id="dayseg" style="margin-top:6px">${Object.entries(program()).map(([k,p])=>`<button data-day="${k}" class="${k===day?'on':''}">${esc(p.name.split('·')[0].trim()==='Reab'?p.name.replace('Reab · ','Reab. '):p.name.split('·')[0].trim())}</button>`).join('')}</div></div>
   <button class="btn primary" id="start">Começar ${esc(pr.name)}</button></div>
@@ -499,7 +517,8 @@ function viewHoje(v){
   v.querySelectorAll('[data-gym]').forEach(b=>b.onclick=()=>{ls.set('gym',b.dataset.gym);route()});
   $('#editprog').onclick=()=>{S.focusProg=true};
   v.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{S.pendDay=b.dataset.day;route()});
-  $('#start').onclick=()=>startSession(day,gym);
+  $('#start').onclick=()=>{S.wkSel=null;startSession(day,gym)};
+  bindWeekChooser(v,selMon);
   const bk=$('#bkp'); if(bk) bk.onclick=doExport;
   const mt=$('#menstoday'); if(mt) mt.onclick=()=>setFlow(t,2);
   bindCardio(v);
@@ -565,9 +584,9 @@ function planCard(it,tg,gym){
 }
 function newExEntry(it,gym,date,wt,rehab,swappedFrom){
   const tg=computeTarget(it,gym,date,wt,rehab);
-  return {ex:it.ex,plan:{sets:tg.sets,reps:it.reps,pf:!!it.pf,rir:it.rir,rest:it.rest,cad:it.cad,obs:it.obs,base:it.base},...(swappedFrom?{swappedFrom}:{}),unit:tg.timed?'s':tg.unit,note:'',sets:Array.from({length:tg.sets},(_,i)=>({kg:tg.timed?null:tg.kg,r:null,t:tg.reps[i]??null,done:false}))};
+  return {ex:it.ex,plan:{sets:tg.sets,baseSets:it.sets,reps:it.reps,pf:!!it.pf,rir:it.rir,rest:it.rest,cad:it.cad,obs:it.obs,base:it.base},...(swappedFrom?{swappedFrom}:{}),unit:tg.timed?'s':tg.unit,note:'',sets:Array.from({length:tg.sets},(_,i)=>({kg:tg.timed?null:tg.kg,r:null,t:tg.reps[i]??null,done:false}))};
 }
-function itemOf(e){return {ex:e.ex,sets:e.plan?.sets||e.sets.length,reps:e.plan?.reps||'8~10',pf:e.plan?.pf,rir:e.plan?.rir,rest:e.plan?.rest,cad:e.plan?.cad,obs:e.plan?.obs,base:e.plan?.base}}
+function itemOf(e){return {ex:e.ex,sets:e.plan?.baseSets||e.plan?.sets||e.sets.length,reps:e.plan?.reps||'8~10',pf:e.plan?.pf,rir:e.plan?.rir,rest:e.plan?.rest,cad:e.plan?.cad,obs:e.plan?.obs,base:e.plan?.base}}
 function startSession(day,gym){
   const t=todayISO(), wt=weekType(t), pr=program()[day];
   S.draft={id:'s'+Date.now(),date:t,day,gym,wt,rehab:!!pr.rehab,finished:false,startedAt:new Date().toTimeString().slice(0,5),exs:pr.items.map(it=>newExEntry(it,gym,t,wt,!!pr.rehab))};
@@ -576,6 +595,7 @@ function startSession(day,gym){
 function viewEditor(v){
   S.editing=true; const d=S.draft; const isEdit=!!d.editOf; const pr=program()[d.day];
   let h=`<div class="stack"><div class="card"><div class="row between"><div><div class="label">${isEdit?'Editando treino':'Treino em andamento'}</div><h3>${esc((pr||{name:d.day||'Treino'}).name)}</h3><div class="small muted">${fmtDL(d.date)} · ${d.rehab?'Reabilitação':`<span class="plate t-${d.wt}"></span>${TYPES[d.wt]}`}</div></div></div>
+  ${d.rehab?'':`<label style="display:block;margin-top:10px">Tipo deste treino<select id="edwt" style="width:100%">${CYCLE.map(k=>`<option value="${k}" ${k===d.wt?'selected':''}>${TYPES[k]}</option>`).join('')}</select></label>`}
   <div class="cgrid" style="margin-top:10px"><label>Academia<select id="edgym">${gyms().concat(gyms().some(g=>g.id===d.gym)?[]:[{id:d.gym,name:gymName(d.gym)}]).map(g=>`<option value="${g.id}" ${g.id===d.gym?'selected':''}>${esc(g.name)}</option>`).join('')}</select></label>
   <label>Treino<select id="edday">${Object.entries(program()).map(([k,p])=>`<option value="${k}" ${k===d.day?'selected':''}>${esc(p.name)}</option>`).join('')}${pr?'':`<option selected value="${esc(d.day||'')}">${esc(d.day||'Outro')}</option>`}</select></label></div>
   ${!isEdit&&pr&&pr.warm?`<details style="margin-top:8px"><summary class="small"><b>Ver aquecimento</b></summary><div class="small muted" style="margin-top:4px">${esc(pr.warm)}</div></details>`:''}</div>`;
@@ -629,6 +649,10 @@ function bindEditor(v){
     if(isTimed(to)!==isTimed(orig)) it.reps=isTimed(to)?'30s':'8~10';
     const ne=newExEntry(it,d.gym,d.date,d.wt,d.rehab,to===orig?null:orig);ne.note=old.note;d.exs[i]=ne;S.swap=null;queueDraftSave();route()});
   const untouched=e=>!e.sets.some(x=>x.done||x.r!=null);
+  const ew=$('#edwt'); if(ew) ew.onchange=()=>{ d.wt=ew.value; const mon=monday(d.date), wkT=weekType(d.date);
+    if(d.wt===wkT) delete d.wtManual; else d.wtManual=true;
+    d.exs=d.exs.map(e=>untouched(e)?{...newExEntry(itemOf(e),d.gym,d.date,d.wt,d.rehab,e.swappedFrom),note:e.note||''}:e);
+    queueDraftSave(); route(); toast('Metas recalculadas para '+TYPES[d.wt]+(d.wtManual?' (só este treino)':'')) };
   const eg=$('#edgym'); if(eg) eg.onchange=()=>{ d.gym=eg.value; if(!d.editOf) ls.set('gym',d.gym);
     d.exs=d.exs.map(e=>untouched(e)?{...newExEntry(itemOf(e),d.gym,d.date,d.wt,d.rehab,e.swappedFrom),note:e.note||''}:e);
     queueDraftSave(); route(); toast('Metas recalculadas para '+gymName(d.gym)) };
