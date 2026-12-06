@@ -212,7 +212,7 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 <script>
 (()=>{
 /* ---------- constants ---------- */
-const APP_VERSION='2026-12-06a';
+const APP_VERSION='2026-12-06b';
 const TYPES={ordinaria:'Ordinária',choque:'Choque',estabilizadora:'Estabilizadora',deload:'Deload'};
 const SHORT={ordinaria:'Ord.',choque:'Choq.',estabilizadora:'Estab.',deload:'Deload'};
 const CYCLE=['ordinaria','choque','estabilizadora','deload'];
@@ -412,7 +412,7 @@ function LocalDB(){
   const qs=c=>{const docs=Object.keys(mem).filter(k=>k.startsWith(c+'/')).map(k=>({id:k.slice(c.length+1),exists:true,data:()=>mem[k]}));return {docs}};
   const fire=c=>subs.forEach(([cc,f,isDoc])=>{ if(isDoc){ if(cc.startsWith(c+'/')) f(snapDoc(cc)) } else if(cc===c) f(qs(c)) });
   return {
-    doc:p=>({set:async d=>{mem[p]=JSON.parse(JSON.stringify(d));await persist(p,mem[p]);fire(p.split('/')[0])},delete:async()=>{delete mem[p];await persist(p,undefined);fire(p.split('/')[0])},onSnapshot:f=>{subs.push([p,f,true]);ready.then(()=>f(snapDoc(p)))}}),
+    doc:p=>({set:async d=>{mem[p]=JSON.parse(JSON.stringify(d));await persist(p,mem[p]);fire(p.split('/')[0]);scheduleSync()},delete:async()=>{delete mem[p];await persist(p,undefined);fire(p.split('/')[0]);scheduleSync()},onSnapshot:f=>{subs.push([p,f,true]);ready.then(()=>f(snapDoc(p)))}}),
     collection:c=>({onSnapshot:f=>{subs.push([c,f,false]);ready.then(()=>f(qs(c)))}}),
     _putMany:async(obj)=>{await ready;for(const [k,v] of Object.entries(obj)){mem[k]=v;await persist(k,v)}COLLS.forEach(fire)}
   };
@@ -503,7 +503,7 @@ function viewHoje(v){
   let gym=ls.get('gym','c4'); if(!gyms().some(g=>g.id===gym)) gym=(gyms()[0]||{id:'c4'}).id;
   let day=S.pendDay||pickDay(); if(!program()[day]) day=Object.keys(program())[0]; const pr=program()[day]||{items:[]};
   const bb=S.loaded&&backupDue()?`<div class="banner"><div><div class="label">Backup da semana</div><div class="small">${S.cfg.lastBackup?'Último: '+fmtD(S.cfg.lastBackup):'Nenhum backup ainda'}. Salve no iCloud Drive.</div></div><button class="btn sm primary" id="bkp">Fazer backup</button></div>`:'';
-  let h=`<div class="stack">${cycleBanner(t)}${bb}
+  let h=`<div class="stack">${syncBanner()}${cycleBanner(t)}${bb}
   <div class="card stack"><div><div class="label">Semana · ${esc(weekLabel(info))}</div><div class="row" style="margin-top:4px"><span class="pill t-${wt}"><span class="plate t-${wt}"></span>${TYPES[wt]}</span>${pr.rehab?'<span class="small muted">Reabilitação não ondula: faça como prescrito.</span>':''}</div></div>
   ${weekChooser(selMon,!S.wkSel)}
   <div><div class="label">Academia de hoje</div><div class="seg" id="gymseg" style="margin-top:6px">${gyms().map(g=>`<button data-gym="${g.id}" class="${g.id===gym?'on':''}">${esc(g.name)}</button>`).join('')}</div><div class="tiny muted" style="margin-top:4px">As cargas e metas vêm só da ${esc(gymName(gym))}.</div></div>
@@ -518,13 +518,47 @@ function viewHoje(v){
   $('#editprog').onclick=()=>{S.focusProg=true};
   v.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{S.pendDay=b.dataset.day;route()});
   $('#start').onclick=()=>{S.wkSel=null;startSession(day,gym)};
-  bindWeekChooser(v,selMon);
+  bindWeekChooser(v,selMon); bindSyncBanner(v);
   const bk=$('#bkp'); if(bk) bk.onclick=doExport;
   const mt=$('#menstoday'); if(mt) mt.onclick=()=>setFlow(t,2);
   bindCardio(v);
 }
 /* ---------- backup ---------- */
 async function markBackup(){ S.cfg={...S.cfg,lastBackup:todayISO()}; try{await S.db.doc('cfg/main').set(S.cfg)}catch(e){} }
+/* ---------- sync to Fernando's private GitHub repo (token stays on this device) ---------- */
+const SYNC_PATH='thisbe/diario-thisbe.json';
+const syncCfg=()=>({repo:ls.get('syncRepo','fernandocesarfm1989/dados-familia'),token:ls.get('syncToken',''),last:ls.get('syncLast',''),err:ls.get('syncErr','')});
+let syncTimer=null, syncing=false, syncAgain=false;
+function scheduleSync(ms){ if(!syncCfg().token) return; clearTimeout(syncTimer); syncTimer=setTimeout(()=>doSync(false),ms??8000) }
+function b64utf8(str){ const bytes=new TextEncoder().encode(str); let bin=''; for(let i=0;i<bytes.length;i+=0x8000) bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000)); return btoa(bin) }
+async function doSync(loud){
+  const c=syncCfg(); if(!c.token||!S.loaded){ if(loud) toast('Cole o código primeiro'); return false }
+  if(syncing){ syncAgain=true; return false } syncing=true;
+  const url='https://api.github.com/repos/'+c.repo+'/contents/'+SYNC_PATH, h={Authorization:'Bearer '+c.token,Accept:'application/vnd.github+json'};
+  try{
+    const body=JSON.stringify({app:'diario-thisbe',v:1,syncedAt:new Date().toISOString(),appVersion:APP_VERSION,cfg:S.cfg,sessions:allSessions(),weights:weightDays(),cardio:cardioList(),ciclo:S.ciclo,metas:S.metas},null,1);
+    let sha; const g=await fetch(url+'?t='+Date.now(),{headers:h,cache:'no-store'});
+    if(g.ok) sha=(await g.json()).sha; else if(g.status!==404) throw new Error(g.status===401?'código inválido ou expirado':g.status===403?'código sem permissão de escrita':'erro '+g.status);
+    const r=await fetch(url,{method:'PUT',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({message:'Sincroniza dados '+todayISO(),content:b64utf8(body),...(sha?{sha}:{})})});
+    if(!r.ok) throw new Error(r.status===404?'repositório não encontrado ou código sem acesso a ele':r.status===409?'conflito, tente de novo':'erro '+r.status);
+    ls.set('syncLast',new Date().toISOString()); ls.set('syncErr',''); if(loud) toast('Sincronizado com o Fernando');
+    return true
+  }catch(e){ ls.set('syncErr',e.message||'sem internet'); if(loud) toast('Não sincronizou: '+(e.message||'sem internet')); return false }
+  finally{ syncing=false; if(syncAgain){syncAgain=false;scheduleSync()} if((S.tab==='ajustes'||S.tab==='hoje')&&!S.editing) route() }
+}
+async function activateSync(fromInput){
+  let tk=(fromInput||'').trim();
+  if(!tk){ try{tk=(await navigator.clipboard.readText()||'').trim()}catch(e){toast('O iPhone não deixou colar. Toque em "Permitir colar" ou cole no campo em Ajustes.');location.hash='#ajustes';return} }
+  const m=tk.match(/(github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+)/);
+  if(!m){ toast('Não achei o código. Copie a mensagem do Fernando e tente de novo.'); return }
+  ls.set('syncToken',m[1]); ls.set('syncErr',''); toast('Ativando…'); route(); await doSync(true);
+}
+function syncBanner(){ const c=syncCfg(); if(!S.loaded) return '';
+  if(c.token&&c.err) return `<div class="banner"><div><div class="label">Sincronização com o Fernando</div><div class="small">Erro: ${esc(c.err)}</div></div><button class="btn sm primary" id="syncnow">Tentar de novo</button></div>`;
+  if(c.token||ls.get('syncSkip','')===todayISO()) return '';
+  return `<div class="banner"><div><div class="label">Sincronizar com o Fernando</div><div class="small">Copie o código que o Fernando mandou e toque em Ativar. Seus treinos passam a ir sozinhos para ele acompanhar.</div></div><div class="stack" style="gap:4px"><button class="btn sm primary" id="syncon">Ativar</button><button class="btn sm ghost" id="syncskip">Agora não</button></div></div>`;
+}
+function bindSyncBanner(v){ const a=$('#syncon'); if(a) a.onclick=()=>activateSync(); const k=$('#syncskip'); if(k) k.onclick=()=>{ls.set('syncSkip',todayISO());route()}; const n=$('#syncnow'); if(n) n.onclick=()=>doSync(true) }
 async function doExport(){ const t=todayISO(); const data=JSON.stringify({app:'diario-thisbe',v:1,exportedAt:new Date().toISOString(),cfg:S.cfg,sessions:allSessions(),weights:weightDays(),cardio:cardioList(),ciclo:S.ciclo,metas:S.metas});
   const file=new File([data],'thisbe-backup-'+t+'.json',{type:'application/json'});
   try{ if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:'Backup do Diário'});await markBackup();toast('Backup feito');route();return} }catch(e){if(e.name==='AbortError')return}
@@ -1009,6 +1043,12 @@ function viewAjustes(v){
   <button class="btn primary" id="saveprog">Salvar programa</button><button class="btn danger" id="delday">Excluir ${esc(pr[sd].name)}</button><button class="btn ghost" id="resetprog">Restaurar o plano original do Victor</button></div>
   <div class="card stack"><h3>Lembretes no iPhone</h3><ol class="small" style="margin:0;padding-left:18px"><li>App <b>Atalhos</b> › <b>Automação</b> › <b>+</b> › <b>Horário do dia</b>.</li><li>Escolha o horário, <b>Diariamente</b>, e marque <b>Executar imediatamente</b>.</li><li>Ação <b>Mostrar notificação</b> ("Marcar o ciclo e o peso") e depois <b>Abrir URLs</b> com o link deste app terminando em <code>#ciclo</code>.</li></ol>
   <div class="tiny muted">Para abrir como app: no Safari, Compartilhar › Adicionar à Tela de Início.</div></div>
+  ${(()=>{const c=syncCfg();return `<div class="card stack"><h3>Sincronizar com o Fernando</h3><div class="small muted">Envia uma cópia dos seus dados (treinos, cargas, peso, cardio, ciclo e metas) para o repositório privado do Fernando no GitHub sempre que você salva algo, para ele e o Claude acompanharem seu progresso.</div>
+  ${c.token?'':'<button class="btn primary" id="syncpaste">Ativar com o código copiado</button>'}
+  <label class="small">${c.token?'Código salvo neste iPhone':'Ou cole o código aqui'}<input id="stoken" type="password" placeholder="${c.token?'••••••••  (cole outro para trocar)':'github_pat_…'}" style="width:100%;box-sizing:border-box;margin-top:4px" autocapitalize="off" autocorrect="off"></label>
+  <button class="btn ${c.token?'primary':''}" id="ssync">${c.token?'Sincronizar agora':'Salvar e sincronizar'}</button>
+  <div class="tiny muted">${c.last?'Última sincronização: '+new Date(c.last).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'Ainda não sincronizado.'}${c.err?' <b style="color:var(--danger,#c33)">Erro: '+esc(c.err)+'</b>':''}</div>
+  ${c.token?'<button class="btn sm ghost" id="sclear">Desligar sincronização</button>':''}</div>`})()}
   <div class="card stack"><h3>Backup</h3><div class="small muted">Versão ${APP_VERSION}. Último backup: ${S.cfg.lastBackup?fmtD(S.cfg.lastBackup):'nenhum'}. Os dados ficam só neste iPhone. Exporte um backup toda semana (Arquivos › iCloud Drive) para não perder nada se trocar de aparelho.</div><button class="btn" id="export">Exportar backup (.json)</button><label class="btn" for="import" style="text-align:center">Importar backup (.json)</label><input type="file" id="import" accept=".json,application/json" hidden></div></div>`;
   v.innerHTML=h;
   $('#curwt').onchange=e=>{const ov={...(S.cfg.weekOverrides||{})};if(e.target.value)ov[monday(t)]=e.target.value;else delete ov[monday(t)];saveCfg({weekOverrides:ov})};
@@ -1040,6 +1080,9 @@ function viewAjustes(v){
   const rp=$('#resetprog'); rp.onclick=()=>{ if(!rp.dataset.armed){rp.dataset.armed=1;rp.textContent='Toque de novo: o programa volta ao original (o histórico fica)';return} const c={...S.cfg};delete c.program;S.cfg=c;S.setDay=null;saveCfg({}) };
   if(S.focusProg){S.focusProg=false;setTimeout(()=>{const c=$('#progcard');c&&c.scrollIntoView({block:'start'})},50)}
   $('#export').onclick=doExport;
+  const sp=$('#syncpaste'); if(sp) sp.onclick=()=>activateSync();
+  $('#ssync').onclick=async()=>{ const tk=$('#stoken').value.trim(); if(tk) return activateSync(tk); $('#ssync').textContent='Sincronizando…'; await doSync(true) };
+  const sc=$('#sclear'); if(sc) sc.onclick=()=>{ls.set('syncToken','');ls.set('syncLast','');ls.set('syncErr','');toast('Sincronização desligada');route()};
   $('#import').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; try{ const j=JSON.parse(await f.text()); const n=await importBackup(j); toast(n+' treinos importados'); }catch(err){ toast('Arquivo inválido: '+err.message) } e.target.value=''; };
 }
 
