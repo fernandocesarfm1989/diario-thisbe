@@ -218,7 +218,8 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 .scan{position:fixed;inset:0;z-index:20;background:#000;display:flex;align-items:center;justify-content:center}
 .scan video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .scanbox{position:relative;width:78%;max-width:340px;height:150px;border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 9999px rgba(0,0,0,.45)}
-.scanbar{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));display:flex;justify-content:space-between;align-items:center;gap:10px;color:#fff;font-weight:600}
+.scanbar{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));display:flex;gap:10px}
+.scantop{position:absolute;left:16px;right:16px;top:calc(20px + env(safe-area-inset-top,0px));color:#fff;font-weight:600;text-align:center;text-shadow:0 1px 3px #000}
 </style>
 </head><body>
 <div class="wrap">
@@ -237,7 +238,7 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 <script>
 (()=>{
 /* ---------- constants ---------- */
-const APP_VERSION='2026-12-12a';
+const APP_VERSION='2026-12-12b';
 const TYPES={ordinaria:'Ordinária',choque:'Choque',estabilizadora:'Estabilizadora',deload:'Deload'};
 const SHORT={ordinaria:'Ord.',choque:'Choq.',estabilizadora:'Estab.',deload:'Deload'};
 const CYCLE=['ordinaria','choque','estabilizadora','deload'];
@@ -1188,29 +1189,55 @@ Os valores de por100 são por 100 g (ou 100 ml).`}],{web:true});
 const per100From=m=>({kcal:r1(m.kcal),p:r1(m.proteina),c:r1(m.carboidrato),f:r1(m.gordura)});
 
 /* ---------- leitor de código de barras ---------- */
-let zxP=null;
-function loadZx(){ return zxP||(zxP=new Promise((res,rej)=>{const s=document.createElement('script');s.src='zxing.min.js';s.onload=()=>res(window.ZXing);s.onerror=()=>{zxP=null;rej(new Error('não carregou o leitor'))};document.head.appendChild(s)})) }
+// iPhone (Safari) não tem BarcodeDetector: usa o ZXing-C++ em WebAssembly (zxing-reader.js + zxing_reader.wasm, servidos pelo próprio app).
+let zwP=null;
+function loadZw(){ return zwP||(zwP=new Promise((res,rej)=>{const s=document.createElement('script');s.src='zxing-reader.js';
+  s.onload=()=>{ try{ const Z=window.ZXingWASM; Z.prepareZXingModule({overrides:{locateFile:(p,prefix)=>p.endsWith('.wasm')?new URL('zxing_reader.wasm',location.href).href:prefix+p},fireImmediately:true}); res(Z) }catch(e){rej(e)} };
+  s.onerror=()=>{zwP=null;rej(new Error('não carregou o leitor'))}; document.head.appendChild(s)})) }
+const ZW_OPTS={formats:['EANUPC','Code128'],tryHarder:true,tryRotate:true,tryInvert:false,maxNumberOfSymbols:1};
 const BC_FORMATS=['ean_13','ean_8','upc_a','upc_e','code_128'];
-async function zxReader(){ const ZX=await loadZx(); const hints=new Map(); hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS,[ZX.BarcodeFormat.EAN_13,ZX.BarcodeFormat.EAN_8,ZX.BarcodeFormat.UPC_A,ZX.BarcodeFormat.UPC_E,ZX.BarcodeFormat.CODE_128]); hints.set(ZX.DecodeHintType.TRY_HARDER,true); return new ZX.BrowserMultiFormatReader(hints) }
+async function nativeDetector(){ if(!('BarcodeDetector' in window)) return null; try{ const f=await BarcodeDetector.getSupportedFormats(); return f.includes('ean_13')?new BarcodeDetector({formats:BC_FORMATS}):null }catch(e){ return null } }
+const validCode=c=>{ c=String(c||'').replace(/\D/g,''); if(c.length!==8&&c.length!==12&&c.length!==13&&c.length!==14) return c.length>=8?c:null;
+  const d=c.split('').map(Number), chk=d.pop(); let s=0; d.reverse().forEach((x,i)=>s+=x*(i%2===0?3:1)); return (10-s%10)%10===chk?c:null };
 async function openScanner(onCode){
   const ov=document.createElement('div'); ov.className='scan';
-  ov.innerHTML='<video playsinline muted autoplay></video><div class="scanbox"></div><div class="scanbar"><span>Aponte para o código de barras</span><button class="btn" type="button">Cancelar</button></div>';
-  document.body.appendChild(ov); const video=ov.querySelector('video'); let stop=()=>{}, done=false;
-  const close=()=>{ if(done) return; done=true; try{stop()}catch(e){} ov.remove() };
-  ov.querySelector('button').onclick=close;
+  ov.innerHTML='<video playsinline muted autoplay></video><div class="scanbox"></div><div class="scantop" id="scanst">Abrindo a câmera…</div><div class="scanbar"><div class="row" style="flex-wrap:nowrap;width:100%"><input id="scanin" inputmode="numeric" placeholder="ou digite o número" style="flex:1"><button class="btn" type="button" id="scanok">OK</button><button class="btn" type="button" id="scanx">Cancelar</button></div></div>';
+  document.body.appendChild(ov); const video=ov.querySelector('video'), st=ov.querySelector('#scanst'); let stream=null, done=false;
+  const close=()=>{ if(done) return; done=true; try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){} ov.remove() };
+  ov.querySelector('#scanx').onclick=close;
+  ov.querySelector('#scanok').onclick=()=>{ const c=ov.querySelector('#scanin').value.replace(/\D/g,''); if(c.length>=8){ close(); onCode(c) } else toast('Digite o número completo') };
   const got=code=>{ if(done) return; close(); if(navigator.vibrate) navigator.vibrate(60); onCode(String(code)) };
   try{
-    let native=false; if('BarcodeDetector' in window){ try{ const f=await BarcodeDetector.getSupportedFormats(); native=f.includes('ean_13') }catch(e){} }
-    if(native){ const det=new BarcodeDetector({formats:BC_FORMATS}); const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}); stop=()=>st.getTracks().forEach(t=>t.stop()); video.srcObject=st; await video.play();
-      const tick=async()=>{ if(done) return; try{const r=await det.detect(video); if(r[0]) return got(r[0].rawValue)}catch(e){} setTimeout(tick,180) }; tick() }
-    else { const reader=await zxReader(); stop=()=>reader.reset(); if(done) return stop(); await reader.decodeFromConstraints({video:{facingMode:'environment'}},video,res=>{ if(res) got(res.getText()) }) }
-  }catch(e){ close(); toast('Câmera indisponível. Use "Ler de uma foto" ou digite o código.') }
+    const [det,Z]=await Promise.all([nativeDetector(),loadZw()]);
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+    if(done){ stream.getTracks().forEach(t=>t.stop()); return }
+    const tr=stream.getVideoTracks()[0]; try{ await tr.applyConstraints({advanced:[{focusMode:'continuous'}]}) }catch(e){}
+    video.srcObject=stream; await video.play().catch(()=>{});
+    st.textContent='Aproxime até o código encher a moldura, com boa luz';
+    const cv=document.createElement('canvas'), cx=cv.getContext('2d',{willReadFrequently:true}); let n=0, last='';
+    const tick=async()=>{
+      if(done) return;
+      try{ const vw=video.videoWidth, vh=video.videoHeight;
+        if(vw&&vh){
+          // faixa central (onde fica a moldura); alterna com o quadro inteiro
+          const full=n++%4===3, cw=full?vw:Math.round(vw*0.9), ch=full?vh:Math.round(vh*0.45), sx=(vw-cw)/2, sy=(vh-ch)/2;
+          const sc=Math.min(1,1280/cw); cv.width=Math.round(cw*sc); cv.height=Math.round(ch*sc);
+          cx.drawImage(video,sx,sy,cw,ch,0,0,cv.width,cv.height);
+          let code=null;
+          if(det){ const r=await det.detect(cv); if(r[0]) code=r[0].rawValue }
+          if(!code){ const r=await Z.readBarcodes(cx.getImageData(0,0,cv.width,cv.height),ZW_OPTS); const ok=r.find(x=>x.isValid&&x.text); if(ok) code=ok.text }
+          const v=validCode(code); if(v){ if(v===last||v.length===13||v.length===8) return got(v); last=v }
+        }
+      }catch(e){}
+      setTimeout(tick,80);
+    };
+    tick();
+  }catch(e){ st.textContent=e&&e.name==='NotAllowedError'?'O iPhone não deu acesso à câmera. Digite o número abaixo ou use "Ler de uma foto".':'Câmera indisponível. Digite o número abaixo.' }
 }
 async function barcodeFromPhoto(file){
-  const url=URL.createObjectURL(file);
-  try{ if('BarcodeDetector' in window){ try{ const img=new Image(); img.src=url; await img.decode(); const r=await new BarcodeDetector({formats:BC_FORMATS}).detect(img); if(r[0]) return r[0].rawValue }catch(e){} }
-    const reader=await zxReader(); const res=await reader.decodeFromImageUrl(url); return res.getText() }
-  catch(e){ return null } finally{ URL.revokeObjectURL(url) }
+  try{ const det=await nativeDetector(); if(det){ const bmp=await createImageBitmap(file); const r=await det.detect(bmp); if(r[0]) return validCode(r[0].rawValue) }
+    const Z=await loadZw(); const r=await Z.readBarcodes(file,{...ZW_OPTS,tryDownscale:true}); const ok=r.find(x=>x.isValid&&x.text); return ok?validCode(ok.text):null }
+  catch(e){ return null }
 }
 
 /* ---------- tela Dieta ---------- */
