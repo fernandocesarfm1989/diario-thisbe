@@ -238,7 +238,7 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 <script>
 (()=>{
 /* ---------- constants ---------- */
-const APP_VERSION='2026-12-12b';
+const APP_VERSION='2026-12-24a';
 const TYPES={ordinaria:'Ordinária',choque:'Choque',estabilizadora:'Estabilizadora',deload:'Deload'};
 const SHORT={ordinaria:'Ord.',choque:'Choq.',estabilizadora:'Estab.',deload:'Deload'};
 const CYCLE=['ordinaria','choque','estabilizadora','deload'];
@@ -274,24 +274,24 @@ const WARM='Aquecimento geral: 5 min leve no elíptico ou bike. Aquecimento espe
 const DEFAULT_PROGRAM={
  A:{name:'A · Lower 1',dow:2,warm:WARM,items:[
    P('leg_press_art',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',obs:'Limitar amplitude caso houver dor',base:{c4:55}}),
-   P('coice_maq',2,'8~10',{rir:2,rest:'2 min',cad:'1-0-1-0',base:{c4:10}}),
+   P('coice_maq',2,'8~10',{pf:true,rir:2,rest:'2 min',cad:'1-0-1-0',base:{c4:10}}),
    P('flexora',3,'8~10',{rir:1,rest:'2 min',cad:'1-0-1-0',base:{c4:50}}),
    P('abdutora',3,'8~10',{rir:1,rest:'2 min',cad:'1-0-1-0',base:{c4:110}}),
    P('pant_pe',3,'8~10',{rir:1,rest:'2 min',cad:'1-0-1-0'})]},
  B:{name:'B · Upper 1',dow:4,warm:WARM,items:[
    P('sup_reto_barra',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',base:{c4:2}}),
    P('puxada_aberta',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',base:{c4:40}}),
-   P('cruc_inv_maq',3,'8~10',{rir:1,rest:'3~5 min',cad:'1-0-1-0',base:{c4:20}}),
+   P('cruc_inv_maq',3,'8~10',{pf:true,rir:1,rest:'3~5 min',cad:'1-0-1-0',base:{c4:20}}),
    P('rosca_alt_giro',3,'8~10',{rir:1,rest:'2~3 min',cad:'1-0-1-0',base:{c4:7}}),
    P('elev_pernas',3,'8~10',{rir:0,rest:'2~3 min',cad:'1-0-1-0',obs:'Joelho estendido'})]},
  C:{name:'C · Lower 2',dow:6,warm:WARM,items:[
    P('bosu',3,'30s',{rest:'1 min',obs:'Descalça, com flexão de dedos'}),
    P('elev_pelvica',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',base:{c4:25}}),
    P('stiff_barra',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',base:{c4:14}}),
-   P('extensora',3,'8~10',{rir:1,rest:'3~5 min',cad:'1-0-1-0',base:{c4:60}}),
+   P('extensora',3,'8~10',{pf:true,rir:1,rest:'3~5 min',cad:'1-0-1-0',base:{c4:60}}),
    P('adutora',3,'8~10',{rir:1,rest:'2~3 min',cad:'1-0-1-0',base:{c4:70}})]},
  D:{name:'D · Upper 2',dow:0,warm:WARM+' Aquecimento específico no graviton reduzindo o contrapeso.',items:[
-   P('remada_baixa_f',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',obs:'Retração e depressão escapular',base:{c4:40}}),
+   P('remada_baixa_f',3,'8',{pf:true,rir:2,rest:'3~5 min',cad:'1-0-1-0',obs:'Retração e depressão escapular',base:{c4:40}}),
    P('desenv_halt',3,'8',{rir:2,rest:'3~5 min',cad:'1-0-1-0',base:{c4:7}}),
    P('elev_lat_halt',3,'8~10',{rir:2,rest:'3~5 min',cad:'1-0-1-0',base:{c4:5}}),
    P('triceps_frances_halt',3,'8~10',{rir:1,rest:'2~3 min',cad:'1-0-1-0',base:{c4:10}}),
@@ -413,13 +413,20 @@ function computeTarget(item,gym,date,wtOverride,rehab){
   if(!ref && item.base && item.base[gym]!=null){ ref=t.ref={date:null,wt:'ordinaria',gym,base:true,sets:Array.from({length:item.sets||3},()=>({kg:item.base[gym],r:lo}))} }
   if(!ref){ t.unit=unitFor(ex,gym); t.reps=Array(sets).fill(isBody(ex)?lo:null);
     t.msg=rehab?'Faça como prescrito: '+item.reps+' reps.':isBody(ex)?'Peso do corpo: faça '+lo+(hi>lo?'–'+hi:'')+' reps com RIR '+(item.rir??1)+'.':'Primeira vez na '+gymName(gym)+': escolha uma carga para '+lo+(hi>lo?'–'+hi:'')+' reps com RIR '+(item.rir??1)+' e anote.'; return t }
-  const ws=workSets(ref.sets); t.kg=ws[0]?.kg??null; t.unit=(ref.sets.find(x=>x.u&&x.u!=='s')||{}).u||'kg';
-  const rr=ws.map(x=>x.r); const at=i=>rr[Math.min(i,rr.length-1)]??lo;
+  let ws=workSets(ref.sets); t.kg=ws[0]?.kg??null; t.unit=(ref.sets.find(x=>x.u&&x.u!=='s')||{}).u||'kg';
+  // 24/12 (Fernando): a meta é sempre a maior carga já usada no exercício nesta academia, de qualquer semana anterior
+  if(!rehab&&!ref.base){ const uOf=x=>(x.u&&x.u!=='s')?x.u:'kg'; let mx=null;
+    hist.forEach(e=>e.sets.forEach(x=>{ if(x.kg!=null&&x.r!=null&&uOf(x)===t.unit&&(mx==null||x.kg>mx)) mx=x.kg }));
+    if(mx!=null&&(t.kg==null||mx>t.kg)){ const atMx=e=>e.sets.filter(x=>x.kg===mx&&x.r!=null&&uOf(x)===t.unit);
+      const r2=hist.find(e=>isRef(e)&&atMx(e).length)||hist.find(e=>atMx(e).length); const easy=!isRef(r2);
+      ref=t.ref={...r2,sets:atMx(r2)}; ws=ref.sets; t.kg=mx; t.maxLoad=true; t.adj=easy?2:0 }
+  }
+  const rr=ws.map(x=>x.r+(t.adj||0)); const at=i=>rr[Math.min(i,rr.length-1)]??lo;
   if(rehab){ t.reps=Array.from({length:sets},(_,i)=>at(i)); t.msg='Reabilitação: mantenha o que foi prescrito.'; return t }
-  if(wt==='estabilizadora'||wt==='deload'){ t.reps=Array.from({length:sets},(_,i)=>Math.max(1,at(i)-2)); t.msg=wt==='deload'?'Mesmo peso, 2 reps a menos, 1 série a menos.':'Mesmo peso, 2 reps a menos.' }
+  if(wt==='estabilizadora'||wt==='deload'){ t.reps=Array.from({length:sets},(_,i)=>Math.max(1,at(i)-2)); t.msg=(wt==='deload'?'Mesmo peso, 2 reps a menos, 1 série a menos.':'Mesmo peso, 2 reps a menos.')+(t.maxLoad?' Carga = a maior que você já usou aqui.':'') }
   else{
     if(Math.min(...rr.slice(0,sets))>=hi && t.kg!=null && !ref.base){ t.kg=+(t.kg+stepFor(ex,t.unit)).toFixed(2); t.reps=Array(sets).fill(lo); t.msg='Bateu o topo da faixa ('+hi+'). Suba a carga e volte para '+lo+'.' }
-    else { t.reps=Array.from({length:sets},(_,i)=>Math.min(hi+1,at(i)+1)); t.msg=ref.base?'Base da planilha (Treino 2 na C4). +1 rep por série.':'+1 rep por série sobre a última '+TYPES[ref.wt].toLowerCase()+'.' }
+    else { t.reps=Array.from({length:sets},(_,i)=>Math.min(hi+1,at(i)+1)); t.msg=ref.base?'Base da planilha (Treino 2 na C4). +1 rep por série.':t.maxLoad?'Maior carga que você já usou aqui ('+fmtD(ref.date)+'). +1 rep por série.':'+1 rep por série sobre a última '+TYPES[ref.wt].toLowerCase()+'.' }
   }
   return t;
 }
@@ -451,7 +458,7 @@ function boot(){
   if(!db){ $('#view').innerHTML='<div class="card empty">Este navegador não permite guardar dados. Abra no Safari.</div>'; return }
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
   S.db=db; S._rev=0;
-  let pending=9; const done=()=>{if(--pending<=0&&!S.loaded){S.loaded=true;resumeDraft();route()}};
+  let pending=9; const done=()=>{if(--pending<=0&&!S.loaded){S.loaded=true;resumeDraft();migratePf();route()}};
   const once=()=>{let h=false;return ()=>{if(!h){h=true;done();return true}return false}};
   const o1=once(),o2=once(),o3=once(),o4=once(),o5=once(),o6=once(),o7=once(),o8=once(),o9=once();
   const rerender=()=>{if(S.loaded&&!S.editing&&!S.nAdd)route()};
@@ -468,6 +475,17 @@ function boot(){
 async function saveCfg(patch){ S.cfg={...S.cfg,...patch}; try{await S.db.doc('cfg/main').set(S.cfg);toast('Salvo')}catch(e){toast('Não salvou: '+(e.code||e.message))} S._rev++; route() }
 function queueDraftSave(){ clearTimeout(saveTimer); saveTimer=setTimeout(saveDraftNow,900) }
 async function saveDraftNow(){ const d=S.draft; if(!d||!S.db) return; const body=JSON.parse(JSON.stringify(d)); delete body.id; try{await S.db.doc('sessions/'+d.id).set(body)}catch(e){toast('Rascunho não salvo')} }
+// 24/12: pontos fracos do choque definidos pelo Fernando: A coice, B crucifixo inverso, C extensora, D remada
+const PF_RULE={A:/^coice/,B:/^cruc_inv/,C:/^extensora/,D:/^remada/};
+function migratePf(){ if(S.cfg.pfMig2412) return; const patch={pfMig2412:true};
+  if(S.cfg.program){ const pr=JSON.parse(JSON.stringify(S.cfg.program));
+    Object.entries(PF_RULE).forEach(([k,re])=>{ if(pr[k]&&!pr[k].rehab) pr[k].items.forEach(it=>{it.pf=re.test(it.ex)}) }); patch.program=pr }
+  S.cfg={...S.cfg,...patch}; S.db.doc('cfg/main').set(S.cfg).catch(()=>{});
+  const d=S.draft; if(d&&!d.rehab&&PF_RULE[d.day]){ const re=PF_RULE[d.day];
+    d.exs=d.exs.map(e=>{ const pf=re.test(e.swappedFrom||e.ex); if(!!e.plan?.pf===pf) return e; const untouched=!e.sets.some(x=>x.done||x.r!=null);
+      if(untouched) return {...newExEntry({...itemOf(e),pf},d.gym,d.date,d.wt,d.rehab,e.swappedFrom),note:e.note||''};
+      return {...e,plan:{...e.plan,pf}} }); saveDraftNow() }
+}
 function resumeDraft(){ const open=Object.entries(S.sess).find(([id,s])=>s.finished===false&&!s.deleted); if(open&&!S.draft){S.draft={...JSON.parse(JSON.stringify(open[1])),id:open[0]}} }
 
 /* ---------- weights ---------- */
@@ -1590,7 +1608,7 @@ async function checkUpdate(){ try{ const r=await fetch('version.json?'+Date.now(
     const k='reloadedFor';try{if(sessionStorage.getItem(k)===j.v)return;sessionStorage.setItem(k,j.v)}catch(e){} if(S.editing&&S.draft){ await saveDraftNow() } location.reload() } }catch(e){} }
 document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') checkUpdate() });
 setTimeout(checkUpdate,1500);
-window.__thisbe={S,dayTarget,weekStats,searchFoods,loadTaco,offLookup,addItems,weekInfo,periodStarts,computeTarget,setFlow,goalStatus,saveGoal,tapGoal};
+window.__thisbe={S,program,dayTarget,weekStats,searchFoods,loadTaco,offLookup,addItems,weekInfo,periodStarts,computeTarget,setFlow,goalStatus,saveGoal,tapGoal};
 })();
 </script>
 </body></html>
