@@ -238,7 +238,7 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 <script>
 (()=>{
 /* ---------- constants ---------- */
-const APP_VERSION='2026-12-24a';
+const APP_VERSION='2026-12-24b';
 const TYPES={ordinaria:'Ordinária',choque:'Choque',estabilizadora:'Estabilizadora',deload:'Deload'};
 const SHORT={ordinaria:'Ord.',choque:'Choq.',estabilizadora:'Estab.',deload:'Deload'};
 const CYCLE=['ordinaria','choque','estabilizadora','deload'];
@@ -393,6 +393,35 @@ function rangeOf(item){const m=String(item?.reps||'8~10').match(/(\d+)\D+(\d+)/)
 function secsOf(item){const n=parseInt(item?.reps);return n||30}
 function stepFor(ex,u){ if(u==='placa') return 1; if(/halt|alt_giro|martelo|incl|goblet|afundo|bulgaro|sumo|remada_uni/.test(ex)) return 1; if(/barra|smith|agach_livre|rdl|elev_pelvica$|rosca_w|testa|curvada/.test(ex)) return 2; return 5 }
 function unitFor(ex,gym){ const e=entriesFor(ex,gym)[0]; const u=e&&(e.sets.find(x=>x.u)||{}).u; return u&&u!=='s'?u:'kg' }
+/* ---------- carga x repetições (24/12) ----------
+   Modelo: Epley generalizado, 1RM = carga × (1 + reps até a falha / k). k é a "resistência" do exercício:
+   quanto maior, mais reps a cada % do 1RM. Padrões de Nuzzo et al. 2024 (Sports Med, meta-regressão, 952 estudos):
+   leg press ~13 reps a 80% (k≈45), supino ~9 a 80% (k≈33), média geral k≈35 (Epley clássico = 30).
+   Quando há duas cargas diferentes do mesmo exercício nesta academia em até 21 dias, o k vem dos dados dela.
+   Reps até a falha = reps feitas + RIR do plano. A meta usa o melhor 1RM estimado com +1 rep, para sempre progredir. */
+const LOWER_MACH=/leg_press|hack|extensora|flexora|abdutora|adutora|coice|pant|gluteo_maq|elev_pelvica_maq|cadeira/;
+const FREE_UP=/sup_|supino|desenv|rosca|triceps|testa|frances|elev_lat|crucif|cruc_|remada|puxada|pulldown|barra/;
+function kDefault(ex){ return LOWER_MACH.test(ex)?45:FREE_UP.test(ex)?33:35 }
+function sessTop(e,unit){ const uOf=x=>(x.u&&x.u!=='s')?x.u:'kg'; const ls=e.sets.filter(x=>x.kg>0&&x.r>0&&uOf(x)===unit); if(!ls.length) return null; const w=Math.max(...ls.map(x=>x.kg)); return ls.find(x=>x.kg===w) }
+function kFor(ex,gym,date,unit,rir){
+  const isRef=e=>['ordinaria','choque'].includes(e.wt), thisMon=monday(date);
+  const pts=entriesFor(ex,gym).filter(e=>monday(e.date)<thisMon&&!e.rehab&&isRef(e)).map(e=>{const x=sessTop(e,unit);return x&&{d:e.date,w:x.kg,R:x.r+rir}}).filter(Boolean).slice(0,12);
+  const ks=[]; for(let i=0;i<pts.length;i++) for(let j=i+1;j<pts.length;j++){ const a=pts[i],b=pts[j]; if(Math.abs(diffDays(a.d,b.d))>21||Math.abs(a.w-b.w)/Math.max(a.w,b.w)<0.05) continue;
+    const k=(b.w*b.R-a.w*a.R)/(a.w-b.w); if(k>=12&&k<=80) ks.push(k) }
+  const k0=kDefault(ex); if(!ks.length) return {k:k0,own:false};
+  ks.sort((a,b)=>a-b); const med=ks[Math.floor(ks.length/2)]; return {k:Math.round((med*ks.length+k0*2)/(ks.length+2)),own:true,n:ks.length} }
+function repsForLoad(ex,gym,date,wt,kg,unit,rir,skipSid){
+  if(kg==null||!(kg>0)) return null; const u=unit||'kg', thisMon=monday(date), isRef=e=>['ordinaria','choque'].includes(e.wt);
+  const down=wt==='estabilizadora'||wt==='deload'; rir=rir??1;
+  const hist=entriesFor(ex,gym).filter(e=>monday(e.date)<thisMon&&e.sid!==skipSid&&!e.rehab);
+  const uOf=x=>(x.u&&x.u!=='s')?x.u:'kg', same=x=>x.kg===kg&&uOf(x)===u&&x.r>0;
+  const e=hist.find(e=>isRef(e)&&e.sets.some(same))||hist.find(e=>e.sets.some(same));
+  if(e){ const rr=e.sets.filter(same).map(x=>x.r), base=isRef(e)?rr:rr.map(r=>r+2); return {reps:base.map(r=>down?Math.max(1,r-2):r+1),base:rr,e,est:false} }
+  if(u==='placa') return null; // placas de 1 a 10 não são proporcionais ao peso
+  const K=kFor(ex,gym,date,u,rir); let best=null,bE=0;
+  hist.forEach(h=>h.sets.forEach(x=>{ if(!(x.kg>0&&x.r>0&&uOf(x)===u)) return; const R=x.r+(isRef(h)?0:2); const E=x.kg*(1+(R+1+rir)/K.k); if(E>bE){bE=E;best={h,x}} }));
+  if(!best) return null; const fail=K.k*(bE/kg-1), r=Math.round(fail-rir)-(down?3:0);
+  return {reps:[Math.min(40,Math.max(1,r))],e:best.h,from:best.x,k:K,est:true} }
 function computeTarget(item,gym,date,wtOverride,rehab){
   const ex=item.ex, wt=wtOverride||weekType(date), thisMon=monday(date);
   const [lo,hi]=rangeOf(item);
@@ -425,7 +454,9 @@ function computeTarget(item,gym,date,wtOverride,rehab){
   if(rehab){ t.reps=Array.from({length:sets},(_,i)=>at(i)); t.msg='Reabilitação: mantenha o que foi prescrito.'; return t }
   if(wt==='estabilizadora'||wt==='deload'){ t.reps=Array.from({length:sets},(_,i)=>Math.max(1,at(i)-2)); t.msg=(wt==='deload'?'Mesmo peso, 2 reps a menos, 1 série a menos.':'Mesmo peso, 2 reps a menos.')+(t.maxLoad?' Carga = a maior que você já usou aqui.':'') }
   else{
-    if(Math.min(...rr.slice(0,sets))>=hi && t.kg!=null && !ref.base){ t.kg=+(t.kg+stepFor(ex,t.unit)).toFixed(2); t.reps=Array(sets).fill(lo); t.msg='Bateu o topo da faixa ('+hi+'). Suba a carga e volte para '+lo+'.' }
+    if(Math.min(...rr.slice(0,sets))>=hi && t.kg!=null && !ref.base){ const nk=+(t.kg+stepFor(ex,t.unit)).toFixed(2); const est=repsForLoad(ex,gym,date,wt,nk,t.unit,item.rir); const r1=est?est.reps[0]:lo;
+      if(r1<lo&&Math.min(...rr.slice(0,sets))<hi+5){ t.reps=Array.from({length:sets},(_,i)=>at(i)+1); t.msg='Bateu o topo da faixa, mas com '+fmtLoad(nk,t.unit)+' a conta dá só '+r1+' reps (abaixo de '+lo+'). Fique em '+fmtLoad(t.kg,t.unit)+' e faça +1 rep; o app sobe a carga quando a próxima der pelo menos '+lo+'.' }
+      else { t.kg=nk; t.reps=Array(sets).fill(r1); t.msg='Bateu o topo da faixa ('+hi+'). Suba para '+fmtLoad(nk,t.unit)+' e faça '+r1+' reps'+(est&&est.est?' (proporcional à carga)':'')+'.' } }
     else { t.reps=Array.from({length:sets},(_,i)=>Math.min(hi+1,at(i)+1)); t.msg=ref.base?'Base da planilha (Treino 2 na C4). +1 rep por série.':t.maxLoad?'Maior carga que você já usou aqui ('+fmtD(ref.date)+'). +1 rep por série.':'+1 rep por série sobre a última '+TYPES[ref.wt].toLowerCase()+'.' }
   }
   return t;
@@ -651,6 +682,16 @@ function bindCardio(v){
   v.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=async()=>{ if(b.dataset.armed){try{await S.db.doc('cardio/'+b.dataset.cdel).delete()}catch(e){toast('Não apagou')} route()} else {b.dataset.armed=1;b.textContent='apagar?'} });
 }
 function prescTxt(it){ const a=[]; if(it.rir!=null) a.push('RIR '+it.rir); if(it.rest) a.push('descanso '+it.rest); if(it.cad) a.push('cadência '+it.cad); return a.join(' · ') }
+function loadHint(i){ const d=S.draft; if(!d||d.rehab) return ''; const e=d.exs[i]; if(isTimed(e.ex)) return '';
+  const kgs=[...new Set(e.sets.map(x=>x.kg).filter(x=>x!=null))]; if(!kgs.length) return ''; const u=e.unit||'kg';
+  return kgs.map(k=>{ const r=repsForLoad(e.ex,d.gym,d.date,d.wt,k,u,e.plan?.rir,d.editOf); const L=fmtLoad(k,u);
+    if(!r) return `Com ${L}: sem histórico nesta academia.`;
+    if(r.est) return `Com ${L}: carga nova → meta <b>${r.reps[0]} reps</b> (proporcional a ${fmtLoad(r.from.kg,u)} × ${r.from.r} de ${fmtD(r.e.date)}; ${r.k.own?'curva sua neste exercício':'curva padrão do exercício'}).`;
+    return `Com ${L}: ${TYPES[r.e.wt].toLowerCase()} ${fmtD(r.e.date)} fez ${r.base.join('-')} → meta <b>${r.reps.join('-')}</b>`; }).join('<br>') }
+function applyLoadTargets(i,v){ const d=S.draft, e=d.exs[i]; if(isTimed(e.ex)||d.rehab) return; const cache={}, u=e.unit||'kg';
+  e.sets.forEach((x,j)=>{ if(x.kg==null) return; const r=cache[x.kg]||(cache[x.kg]=repsForLoad(e.ex,d.gym,d.date,d.wt,x.kg,u,e.plan?.rir,d.editOf)); if(!r) return;
+    x.t=r.reps[Math.min(j,r.reps.length-1)]; const inp=(v||document).querySelector('#r-'+i+'-'+j); if(inp) inp.placeholder=x.t??'' });
+  const h=(v||document).querySelector('#lh-'+i); if(h) h.innerHTML=loadHint(i) }
 function targetHTML(tg){
   const other=tg.otherHint&&!tg.timed?`<div class="why">Outra academia (${esc(gymName(tg.otherHint.gym))}, ${fmtD(tg.otherHint.date)}): ${esc(tg.otherHint.txt)}. Escala diferente, só referência.</div>`:'';
   if(!tg.ref&&!tg.timed) return `<div class="target"><div class="why" style="grid-column:1/-1">${esc(tg.msg)}</div>${other}</div>`;
@@ -695,7 +736,7 @@ function editorCard(e,i,d){
   const alts=S.swap===i?`<div class="alts"><div class="label">Trocar por um similar (${esc(exGroup(e.ex))})</div>${similarFor(e.swappedFrom||e.ex).filter(x=>x.id!==e.ex).map(x=>`<button data-swapto="${x.id}" data-i="${i}">${esc(x.name)}${entriesFor(x.id,d.gym).length?' <span class="tiny muted">· já tem cargas na '+esc(gymName(d.gym))+'</span>':''}</button>`).join('')}${e.swappedFrom?`<button data-swapto="${e.swappedFrom}" data-i="${i}"><b>Voltar para ${esc(exName(e.swappedFrom))}</b></button>`:''}<button data-swapcancel="1">Cancelar</button></div>`:'';
   return `<div class="card ex" data-ex="${i}"><div class="exhead"><div><div class="exname">${esc(exName(e.ex))}${e.plan?.pf?'<span class="badge pf">Ponto fraco</span>':''}${e.swappedFrom?'<span class="badge swap">troca</span>':''}</div><div class="small muted">${e.plan?(timed?e.plan.sets+(e.plan.sets>1?' séries':' série')+' · '+esc(e.plan.reps):e.plan.sets+' × '+esc(e.plan.reps)):''}${e.swappedFrom?' · no lugar de '+esc(exName(e.swappedFrom)):''}</div>${pz?`<div class="presc">${esc(pz)}</div>`:''}</div>
   <div class="row"><button class="btn sm ghost" data-swap="${i}">Trocar</button>${timed?'':`<button class="btn sm ghost" data-unit="${i}" title="Unidade da carga">${uLab(u)}</button>`}</div></div>
-  ${alts}${targetHTML(tg)}
+  ${alts}${targetHTML(tg)}${timed||d.rehab?'':`<div class="small" id="lh-${i}" style="margin:-4px 0 8px;color:var(--accent)">${loadHint(i)}</div>`}
   ${e.plan?.obs?`<div class="tip"><span class="label">Do plano</span>${esc(e.plan.obs)}</div>`:''}
   ${n?`<div class="tip"><span class="label">Sua nota de ${fmtD(n.date)}</span>${esc(n.note)}</div>`:''}
   ${timed?`<table class="sets"><thead><tr><th>Série</th><th>Tempo (s)</th><th>Feito</th></tr></thead><tbody>${e.sets.map((s,j)=>`<tr class="${s.done?'done':''}"><td>${j+1}</td><td><input id="r-${i}-${j}" inputmode="decimal" data-r="${i}-${j}" value="${s.r??''}" placeholder="${s.t!=null?f1(s.t):'30'}"></td><td><button class="chk ${s.done?'on':''}" data-done="${i}-${j}" aria-label="Série feita">✓</button></td></tr>`).join('')}</tbody></table>`:`<table class="sets"><thead><tr><th>Série</th><th>${u==='placa'?'Placa':'Carga ('+uLab(u)+')'}</th><th>Reps</th><th>Feito</th></tr></thead><tbody>
@@ -715,7 +756,7 @@ function exPicker(mode){
 }
 function bindEditor(v){
   const d=S.draft;
-  v.querySelectorAll('[data-kg]').forEach(inp=>inp.oninput=()=>{const [i,j]=inp.dataset.kg.split('-').map(Number);d.exs[i].sets[j].kg=num(inp.value);queueDraftSave()});
+  v.querySelectorAll('[data-kg]').forEach(inp=>inp.oninput=()=>{const [i,j]=inp.dataset.kg.split('-').map(Number);d.exs[i].sets[j].kg=num(inp.value);applyLoadTargets(i,v);queueDraftSave()});
   v.querySelectorAll('[data-r]').forEach(inp=>inp.oninput=()=>{const [i,j]=inp.dataset.r.split('-').map(Number);d.exs[i].sets[j].r=num(inp.value);queueDraftSave()});
   v.querySelectorAll('[data-note]').forEach(t=>t.oninput=()=>{d.exs[+t.dataset.note].note=t.value;queueDraftSave()});
   v.querySelectorAll('[data-done]').forEach(b=>b.onclick=()=>{const [i,j]=b.dataset.done.split('-').map(Number);const s=d.exs[i].sets[j];
@@ -1608,7 +1649,7 @@ async function checkUpdate(){ try{ const r=await fetch('version.json?'+Date.now(
     const k='reloadedFor';try{if(sessionStorage.getItem(k)===j.v)return;sessionStorage.setItem(k,j.v)}catch(e){} if(S.editing&&S.draft){ await saveDraftNow() } location.reload() } }catch(e){} }
 document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') checkUpdate() });
 setTimeout(checkUpdate,1500);
-window.__thisbe={S,program,dayTarget,weekStats,searchFoods,loadTaco,offLookup,addItems,weekInfo,periodStarts,computeTarget,setFlow,goalStatus,saveGoal,tapGoal};
+window.__thisbe={S,program,repsForLoad,kFor,dayTarget,weekStats,searchFoods,loadTaco,offLookup,addItems,weekInfo,periodStarts,computeTarget,setFlow,goalStatus,saveGoal,tapGoal};
 })();
 </script>
 </body></html>
