@@ -238,7 +238,7 @@ table.tbl td,table.tbl th{padding:6px 8px;border-top:1px solid var(--line);text-
 <script>
 (()=>{
 /* ---------- constants ---------- */
-const APP_VERSION='2026-12-24b';
+const APP_VERSION='2026-12-28a';
 const TYPES={ordinaria:'Ordinária',choque:'Choque',estabilizadora:'Estabilizadora',deload:'Deload'};
 const SHORT={ordinaria:'Ord.',choque:'Choq.',estabilizadora:'Estab.',deload:'Deload'};
 const CYCLE=['ordinaria','choque','estabilizadora','deload'];
@@ -489,7 +489,7 @@ function boot(){
   if(!db){ $('#view').innerHTML='<div class="card empty">Este navegador não permite guardar dados. Abra no Safari.</div>'; return }
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
   S.db=db; S._rev=0;
-  let pending=9; const done=()=>{if(--pending<=0&&!S.loaded){S.loaded=true;resumeDraft();migratePf();route()}};
+  let pending=9; const done=()=>{if(--pending<=0&&!S.loaded){S.loaded=true;resumeDraft();migratePf();migrateWkOv();route()}};
   const once=()=>{let h=false;return ()=>{if(!h){h=true;done();return true}return false}};
   const o1=once(),o2=once(),o3=once(),o4=once(),o5=once(),o6=once(),o7=once(),o8=once(),o9=once();
   const rerender=()=>{if(S.loaded&&!S.editing&&!S.nAdd)route()};
@@ -508,6 +508,7 @@ function queueDraftSave(){ clearTimeout(saveTimer); saveTimer=setTimeout(saveDra
 async function saveDraftNow(){ const d=S.draft; if(!d||!S.db) return; const body=JSON.parse(JSON.stringify(d)); delete body.id; try{await S.db.doc('sessions/'+d.id).set(body)}catch(e){toast('Rascunho não salvo')} }
 // 24/12: pontos fracos do choque definidos pelo Fernando: A coice, B crucifixo inverso, C extensora, D remada
 const PF_RULE={A:/^coice/,B:/^cruc_inv/,C:/^extensora/,D:/^remada/};
+function migrateWkOv(){ if(S.cfg.wkOvMig2812) return; const ov={...(S.cfg.weekOverrides||{})}; delete ov[monday(todayISO())]; S.cfg={...S.cfg,weekOverrides:ov,wkOvMig2812:true}; S.db.doc('cfg/main').set(S.cfg).catch(()=>{}) }
 function migratePf(){ if(S.cfg.pfMig2412) return; const patch={pfMig2412:true};
   if(S.cfg.program){ const pr=JSON.parse(JSON.stringify(S.cfg.program));
     Object.entries(PF_RULE).forEach(([k,re])=>{ if(pr[k]&&!pr[k].rehab) pr[k].items.forEach(it=>{it.pf=re.test(it.ex)}) }); patch.program=pr }
@@ -543,17 +544,23 @@ function renderChrome(){
     const drop=st.has(wm)?'<span class="drop"></span>':(i>=0&&info.start&&info.pred&&effMon(info.start)===wm?'<span class="drop pred"></span>':'');
     h+=`<button class="wchip t-${ty} ${i===0?'now':''} ${S.wkSel===wm?'sel':''}" data-wkchip="${wm}" aria-label="Escolher o tipo da semana de ${fmtD(wm)}">${drop}<b><span class="plate"></span>${SHORT[ty]}</b>${i===0?'esta semana':fmtD(wm)}${info.ov?'<span class="man">✎</span>':''}</button>`}
   $('#strip').innerHTML=h;
-  $('#strip').querySelectorAll('[data-wkchip]').forEach(b=>b.onclick=()=>{const w=b.dataset.wkchip;S.wkSel=(w===m?null:w);if(S.draft&&!S.draft.editOf){S.wkSel=null;toast('Treino em andamento: mude o tipo em "Tipo deste treino"');return}if(location.hash!=='#hoje'&&location.hash!==''){location.hash='#hoje'}else route();window.scrollTo(0,0)});
+  $('#strip').querySelectorAll('[data-wkchip]').forEach(b=>b.onclick=()=>{const w=b.dataset.wkchip;S.wkSel=(S.wkSel===w?null:w);if(S.draft&&!S.draft.editOf){S.wkSel=null;toast('Treino em andamento: mude o tipo em "Tipo deste treino"');return}if(location.hash!=='#hoje'&&location.hash!==''){location.hash='#hoje'}else route();window.scrollTo(0,0)});
 }
 /* ---------- escolha manual do tipo da semana ---------- */
 async function setWeekType(mon,type){ const ov={...(S.cfg.weekOverrides||{})}; if(type) ov[mon]=type; else delete ov[mon]; await saveCfg({weekOverrides:ov}); toast(type?'Semana de '+fmtD(mon)+': '+TYPES[type]:'Semana de '+fmtD(mon)+' voltou ao automático ('+TYPES[weekInfo(mon,true).type]+')') }
 function weekChooser(mon,isCur){
   const info=weekInfo(mon), auto=weekInfo(mon,true), wt=info.type;
   const autoTxt=auto.nodata?'Ordinária':TYPES[auto.type];
-  return `<div><div class="row between"><div class="label">${isCur?'Tipo da semana':'Semana de '+fmtD(mon)}</div>${isCur?'':'<button class="btn sm ghost" id="wkback">Voltar para esta semana</button>'}</div>
+  return `<div><div class="row between"><div class="label">${mon===monday(todayISO())?'Semana inteira (esta semana)':'Semana inteira de '+fmtD(mon)}</div>${isCur?'':'<button class="btn sm ghost" id="wkback">Fechar</button>'}</div>
   <div class="seg wtgrid" style="margin-top:6px">${CYCLE.map(k=>`<button data-setwt="${k}" class="${info.ov&&wt===k?'on':''}"><span class="plate t-${k}"></span>${TYPES[k]}</button>`).join('')}</div>
   <div class="seg" style="margin-top:3px"><button data-setwt="" class="${info.ov?'':'on'}">Automático pelo ciclo (${autoTxt})</button></div>
   <div class="small muted" style="margin-top:6px">${info.ov?'<b>Escolhida por você.</b> O ciclo diria '+autoTxt.toLowerCase()+'. ':''}${esc(TYPE_RULE[wt])}${info.ov?' As outras semanas continuam seguindo o ciclo.':''}</div></div>`;
+}
+function sessChooser(wt,wkT){
+  return `<div><div class="row between"><div class="label">Tipo do treino de hoje</div>${wt!==wkT?`<span class="tiny muted">a semana é ${TYPES[wkT].toLowerCase()}</span>`:''}</div>
+  <div class="seg wtgrid" style="margin-top:6px">${CYCLE.map(k=>`<button data-sesswt="${k}" class="${wt===k?'on':''}"><span class="plate t-${k}"></span>${TYPES[k]}</button>`).join('')}</div>
+  <div class="small muted" style="margin-top:6px">${esc(TYPE_RULE[wt])}${wt!==wkT?' <b>Só muda este treino.</b> A semana continua '+TYPES[wkT].toLowerCase()+', como manda o ciclo.':''}</div>
+  <div class="tiny muted" style="margin-top:4px">Para mudar a semana inteira, toque na semana na faixa lá em cima.</div></div>`;
 }
 function bindWeekChooser(v,mon){
   v.querySelectorAll('[data-setwt]').forEach(b=>b.onclick=()=>setWeekType(mon,b.dataset.setwt));
@@ -578,13 +585,13 @@ function cycleBanner(t){
 }
 function viewHoje(v){
   if(S.draft) return viewEditor(v);
-  const t=todayISO(), info=weekInfo(t), wt=info.type; if(S.wkSel&&S.wkSel===monday(t)) S.wkSel=null; const selMon=S.wkSel||monday(t);
+  const t=todayISO(), info=weekInfo(t), wkT=info.type; if(S.pendWt&&S.pendWt.d!==t) S.pendWt=null; const wt=S.pendWt?S.pendWt.wt:wkT; const selMon=S.wkSel;
   let gym=ls.get('gym','c4'); if(!gyms().some(g=>g.id===gym)) gym=(gyms()[0]||{id:'c4'}).id;
   let day=S.pendDay||pickDay(); if(!program()[day]) day=Object.keys(program())[0]; const pr=program()[day]||{items:[]};
   const bb=S.loaded&&backupDue()?`<div class="banner"><div><div class="label">Backup da semana</div><div class="small">${S.cfg.lastBackup?'Último: '+fmtD(S.cfg.lastBackup):'Nenhum backup ainda'}. Salve no iCloud Drive.</div></div><button class="btn sm primary" id="bkp">Fazer backup</button></div>`:'';
   let h=`<div class="stack">${syncBanner()}${cycleBanner(t)}${bb}
-  <div class="card stack"><div><div class="label">Semana · ${esc(weekLabel(info))}</div><div class="row" style="margin-top:4px"><span class="pill t-${wt}"><span class="plate t-${wt}"></span>${TYPES[wt]}</span>${pr.rehab?'<span class="small muted">Reabilitação não ondula: faça como prescrito.</span>':''}</div></div>
-  ${weekChooser(selMon,!S.wkSel)}
+  <div class="card stack"><div><div class="label">Semana · ${esc(weekLabel(info))}</div><div class="row" style="margin-top:4px"><span class="pill t-${wkT}"><span class="plate t-${wkT}"></span>${TYPES[wkT]}</span>${pr.rehab?'<span class="small muted">Reabilitação não ondula: faça como prescrito.</span>':''}</div></div>
+  ${selMon?weekChooser(selMon,false):sessChooser(wt,wkT)}
   <div><div class="label">Academia de hoje</div><div class="seg" id="gymseg" style="margin-top:6px">${gyms().map(g=>`<button data-gym="${g.id}" class="${g.id===gym?'on':''}">${esc(g.name)}</button>`).join('')}</div><div class="tiny muted" style="margin-top:4px">As cargas e metas vêm só da ${esc(gymName(gym))}.</div></div>
   <div><div class="row between"><div class="label">Treino de hoje</div><a class="tiny" href="#ajustes" id="editprog">Editar treinos</a></div><div class="seg" id="dayseg" style="margin-top:6px">${Object.entries(program()).map(([k,p])=>`<button data-day="${k}" class="${k===day?'on':''}">${esc(p.name.split('·')[0].trim()==='Reab'?p.name.replace('Reab · ','Reab. '):p.name.split('·')[0].trim())}</button>`).join('')}</div></div>
   <button class="btn primary" id="start">Começar ${esc(pr.name)}</button></div>
@@ -597,8 +604,8 @@ function viewHoje(v){
   v.querySelectorAll('[data-gym]').forEach(b=>b.onclick=()=>{ls.set('gym',b.dataset.gym);route()});
   $('#editprog').onclick=()=>{S.focusProg=true};
   v.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{S.pendDay=b.dataset.day;route()});
-  $('#start').onclick=()=>{S.wkSel=null;startSession(day,gym)};
-  bindWeekChooser(v,selMon); bindSyncBanner(v);
+  $('#start').onclick=()=>{S.wkSel=null;const sel=S.pendWt?S.pendWt.wt:null;S.pendWt=null;startSession(day,gym,sel)};
+  if(selMon) bindWeekChooser(v,selMon); else v.querySelectorAll('[data-sesswt]').forEach(b=>b.onclick=()=>{const k=b.dataset.sesswt;S.pendWt=k===wkT?null:{d:t,wt:k};route()}); bindSyncBanner(v);
   const bk=$('#bkp'); if(bk) bk.onclick=doExport;
   const mt=$('#menstoday'); if(mt) mt.onclick=()=>setFlow(t,2);
   bindCardio(v);
@@ -711,9 +718,9 @@ function newExEntry(it,gym,date,wt,rehab,swappedFrom){
   return {ex:it.ex,plan:{sets:tg.sets,baseSets:it.sets,reps:it.reps,pf:!!it.pf,rir:it.rir,rest:it.rest,cad:it.cad,obs:it.obs,base:it.base},...(swappedFrom?{swappedFrom}:{}),unit:tg.timed?'s':tg.unit,note:'',sets:Array.from({length:tg.sets},(_,i)=>({kg:tg.timed?null:tg.kg,r:null,t:tg.reps[i]??null,done:false}))};
 }
 function itemOf(e){return {ex:e.ex,sets:e.plan?.baseSets||e.plan?.sets||e.sets.length,reps:e.plan?.reps||'8~10',pf:e.plan?.pf,rir:e.plan?.rir,rest:e.plan?.rest,cad:e.plan?.cad,obs:e.plan?.obs,base:e.plan?.base}}
-function startSession(day,gym){
-  const t=todayISO(), wt=weekType(t), pr=program()[day];
-  S.draft={id:'s'+Date.now(),date:t,day,gym,wt,rehab:!!pr.rehab,finished:false,startedAt:new Date().toTimeString().slice(0,5),exs:pr.items.map(it=>newExEntry(it,gym,t,wt,!!pr.rehab))};
+function startSession(day,gym,wtSel){
+  const t=todayISO(), wkT=weekType(t), wt=wtSel||wkT, pr=program()[day];
+  S.draft={id:'s'+Date.now(),date:t,day,gym,wt,...(wt!==wkT?{wtManual:true}:{}),rehab:!!pr.rehab,finished:false,startedAt:new Date().toTimeString().slice(0,5),exs:pr.items.map(it=>newExEntry(it,gym,t,wt,!!pr.rehab))};
   saveDraftNow(); route();
 }
 function viewEditor(v){
